@@ -3,6 +3,16 @@
 ## Project Overview
 An AI-driven mobile tool designed to automate lesson plan creation for educators.
 
+## Download EduAI
+
+**Latest Version: v1.0.0**
+
+[Download EduAI for Android (APK)](https://github.com/MSHAH-byte/EduAi_FYP/releases/download/v1.0.0/app-release.apk)
+
+[View Release Notes](https://github.com/MSHAH-byte/EduAi_FYP/releases/tag/v1.0.0)
+
+**Installation:** Download the APK, open it on your Android device, and allow installation if prompted.
+
 ## Structure
 - [**Frontend**](fyp_app/README.md): Flutter application documentation.
 - [**Backend**](fast_api/): Python/FastAPI service.
