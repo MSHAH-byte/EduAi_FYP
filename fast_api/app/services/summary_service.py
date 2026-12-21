@@ -14,13 +14,13 @@ summarize the chunk summaries into one final result.
 # >>> MODEL ADAPTER — the one place you change when swapping models <<<
 # ---------------------------------------------------------------------------
 #
-# Wired to call_ollama() in app/services/ai_service.py, which is already a
+# Wired to call_groq() in app/services/ai_service.py, which is already a
 # clean prompt-in / text-out async function. The existing generate_* and
 # chat_with_ai functions are untouched and keep using it as before.
 
 import httpx
 
-from app.services.ai_service import call_ollama
+from app.services.ai_service import call_groq
 
 class SummarizationError(Exception):
     """Raised when the model layer fails or returns nothing usable."""
@@ -28,11 +28,11 @@ class SummarizationError(Exception):
 async def _run_model(prompt: str) -> str:
     """Single call into the model layer. Swap the body, keep the signature."""
     try:
-        response = await call_ollama(prompt)
+        response = await call_groq(prompt)
     except httpx.ConnectError as exc:
         raise SummarizationError(
-            "Could not connect to Ollama on localhost:11434. "
-            "Is `ollama serve` running?"
+            "Could not connect to the Groq API. "
+            "Check your network and GROQ_API_KEY."
         ) from exc
     except httpx.ReadTimeout as exc:
         raise SummarizationError(
@@ -40,14 +40,16 @@ async def _run_model(prompt: str) -> str:
             "or lower CHUNK_CHAR_LIMIT in summary_service.py."
         ) from exc
     except httpx.HTTPStatusError as exc:
-        # 404 from Ollama means the model name isn't pulled locally.
-        if exc.response.status_code == 404:
+        if exc.response.status_code == 401:
             raise SummarizationError(
-                "Ollama does not have that model. Check that OLLAMA_MODEL in "
-                "your .env matches a name shown by `ollama list`."
+                "Invalid or missing Groq API key. Check GROQ_API_KEY."
+            ) from exc
+        if exc.response.status_code == 429:
+            raise SummarizationError(
+                "Groq rate limit exceeded. Try again later."
             ) from exc
         raise SummarizationError(
-            f"Ollama returned an error ({exc.response.status_code})."
+            f"Groq API returned an error ({exc.response.status_code})."
         ) from exc
 
     return _strip_preamble((response or "").strip())
@@ -56,7 +58,7 @@ async def _run_model(prompt: str) -> str:
 # Chunking configuration
 # ---------------------------------------------------------------------------
 
-# call_ollama sets num_ctx to 8192, so ~12000 chars (~3k tokens) still leaves
+# call_groq sets max_tokens to 8192, so ~12000 chars (~3k tokens) still leaves
 # ample room for the response. Bigger chunks mean fewer sequential model calls,
 # which is the single biggest factor in upload speed on CPU-only inference.
 CHUNK_CHAR_LIMIT = 12000      # ~3k tokens per chunk
@@ -224,5 +226,5 @@ async def summarize_document(text: str) -> tuple[str, int]:
     except SummarizationError:
         raise
     except Exception as exc:
-        # Connection refused here almost always means Ollama isn't running.
+        # Connection refused here almost always means the Groq API is unreachable.
         raise SummarizationError(f"The AI model could not be reached: {exc}") from exc

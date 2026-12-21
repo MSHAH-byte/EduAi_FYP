@@ -5,8 +5,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:4b")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # The Modelfile ships temperature 1.0, which is too loose for strict JSON on a
 # small model — it wanders off-format and clean_json fails intermittently.
@@ -14,47 +14,83 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:4b")
 JSON_TEMPERATURE = 0.3
 CHAT_TEMPERATURE = 0.7
 
-# Ollama defaults num_ctx to 4096 regardless of what the model supports, and
-# silently truncates anything longer. Raising it lets the summarizer send far
-# bigger chunks, which means fewer sequential calls and a much faster upload.
-NUM_CTX = 8192
+# Max output tokens. Kept high enough that structured JSON responses (slides,
+# quizzes) are not truncated mid-object.
+MAX_TOKENS = 8192
 
 
-async def call_ollama(
+def _make_strict(schema: dict) -> dict:
+    """
+    Recursively prepare a JSON schema for Groq strict structured outputs.
+
+    - Adds `additionalProperties: false` to every object node.
+    - Ensures every property is listed in `required` (merging with existing).
+    - Removes unsupported constraints (`minItems`, `maxItems`).
+    - Recursively processes nested objects and arrays.
+    """
+    if isinstance(schema, dict):
+        result = {}
+        for key, value in schema.items():
+            if key in ("minItems", "maxItems"):
+                continue  # unsupported by Groq strict mode
+            result[key] = _make_strict(value)
+        if result.get("type") == "object":
+            result["additionalProperties"] = False
+            props = result.get("properties", {})
+            existing_required = set(result.get("required", []))
+            result["required"] = list(existing_required | set(props.keys()))
+        return result
+    if isinstance(schema, list):
+        return [_make_strict(item) for item in schema]
+    return schema
+
+
+async def call_groq(
     prompt: str,
     temperature: float = CHAT_TEMPERATURE,
     json_mode: bool = False,
     schema: dict | None = None,
 ) -> str:
     """
-    Call the local model.
+    Call the Groq Chat Completions API.
 
-    json_mode=True asks Ollama to constrain generation so the output is
-    syntactically valid JSON. This is enforced during decoding, so a small
-    model cannot emit a truncated or malformed object the way it can when
-    only the prompt asks for JSON. Use it for every structured endpoint.
+    json_mode=True asks for a JSON object response. schema= uses Groq's
+    JSON Schema structured outputs with strict mode for tighter control.
     """
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise ValueError("GROQ_API_KEY environment variable is not set.")
+
+    messages = [{"role": "user", "content": prompt}]
+
     payload = {
-        "model": OLLAMA_MODEL,
-        "prompt": prompt,
-        "stream": False,
-        "options": {
-            "temperature": temperature,
-            "num_ctx": NUM_CTX,
-        },
+        "model": GROQ_MODEL,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": MAX_TOKENS,
     }
+
     if schema is not None:
-        # A full JSON schema constrains generation far more tightly than
-        # format="json" alone: minItems forces the model to keep producing
-        # array entries instead of closing the array after one.
-        payload["format"] = schema
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "eduai_response",
+                "strict": True,
+                "schema": _make_strict(schema),
+            },
+        }
     elif json_mode:
-        payload["format"] = "json"
+        payload["response_format"] = {"type": "json_object"}
 
     async with httpx.AsyncClient(timeout=180) as client:
-        response = await client.post(OLLAMA_URL, json=payload)
+        response = await client.post(
+            GROQ_URL,
+            json=payload,
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
         response.raise_for_status()
-    return response.json()["response"]
+
+    return response.json()["choices"][0]["message"]["content"]
 
 
 def _slides_schema(num_slides: int) -> dict:
@@ -139,7 +175,7 @@ async def _generate_with_count(
 
     for _ in range(attempts):
         try:
-            raw = await call_ollama(
+            raw = await call_groq(
                 prompt, temperature=JSON_TEMPERATURE, schema=schema
             )
             data = clean_json(raw)
@@ -305,7 +341,7 @@ Rules:
 - Do NOT use markdown formatting such as **, *, or # inside any field value
 """
 
-    raw = await call_ollama(prompt, temperature=JSON_TEMPERATURE, json_mode=True)
+    raw = await call_groq(prompt, temperature=JSON_TEMPERATURE, json_mode=True)
     return clean_json(raw)
 
 
@@ -365,5 +401,5 @@ Student: {message}
 
 Respond naturally and helpfully."""
 
-    raw = await call_ollama(prompt)
+    raw = await call_groq(prompt)
     return raw.strip()
