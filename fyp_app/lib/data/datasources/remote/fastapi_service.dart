@@ -33,7 +33,7 @@ class DocumentSummary {
 }
 
 class FastApiService {
-  static const String _baseUrl = 'http://10.0.2.2:8000/api/v1';
+  static const String _baseUrl = 'https://eduai-backend-98to.onrender.com/api/v1';
 
   /// A local 4B model is slow: 10 sequential calls for a long PDF is normal.
   static const Duration _uploadTimeout = Duration(minutes: 5);
